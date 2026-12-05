@@ -145,6 +145,7 @@ export async function parsePdfFile(file) {
   const pages = [];
   for (let n = 1; n <= pdfDoc.numPages; n++) {
     const page = await pdfDoc.getPage(n);
+    const baseViewport = page.getViewport({ scale: 1 });
     const textContent = await page.getTextContent();
     const lines = groupTextItemsIntoLines(textContent.items || []);
     const paragraphs = splitLinesIntoParagraphs(lines);
@@ -159,6 +160,8 @@ export async function parsePdfFile(file) {
       paragraphs: paragraphs.length ? paragraphs : ['[This page contains no extractable text layer — visual PDF canvas is shown above.]'],
       keywords: '',
       emptyText: paragraphs.length === 0,
+      pdfWidth: baseViewport.width,
+      pdfHeight: baseViewport.height,
     });
   }
 
@@ -223,12 +226,24 @@ export function hasLivePdfCanvas(docId) {
   return livePdfDocs.has(docId);
 }
 
+// source: 沿用 renderPdfPageToContainer 默认渲染宽度与缩放上下限
+export function computePdfDisplayDimensions(baseWidth, baseHeight, targetWidth = 760) {
+  const safeBaseW = Math.max(1, Number(baseWidth) || 612);
+  const safeBaseH = Math.max(1, Number(baseHeight) || 792);
+  const scale = Math.max(0.75, Math.min(2.2, targetWidth / safeBaseW));
+  return {
+    scale,
+    width: Math.floor(safeBaseW * scale),
+    height: Math.floor(safeBaseH * scale),
+  };
+}
+
 export async function renderPdfPageToContainer(docId, pageNum, canvasEl, textLayerEl, targetWidth = 760) {
   const pdfDoc = livePdfDocs.get(docId);
   if (!pdfDoc || !canvasEl || !textLayerEl) return false;
   const page = await pdfDoc.getPage(pageNum);
   const baseViewport = page.getViewport({ scale: 1 });
-  const scale = Math.max(0.75, Math.min(2.2, targetWidth / Math.max(1, baseViewport.width)));
+  const { scale } = computePdfDisplayDimensions(baseViewport.width, baseViewport.height, targetWidth);
   const viewport = page.getViewport({ scale });
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
 

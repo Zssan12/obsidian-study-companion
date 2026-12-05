@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LONGDOC_PAPER, SAMPLE_MARKDOWN_CONTENT, SAMPLE_PAPER_ID } from '../src/data/sample-paper.js';
-import { parseMarkdownDocument } from '../src/services/pdf-engine.js';
-import { retrievePassages, answerQuestion, teachSection } from '../src/services/qa-engine.js';
+import { parseMarkdownDocument, computePdfDisplayDimensions } from '../src/services/pdf-engine.js';
+import { retrievePassages, answerQuestion, teachSection, buildProviderEndpoint } from '../src/services/qa-engine.js';
+import { formatAnswerHtml } from '../src/services/markdown.js';
 import {
   buildDocumentChunks,
   retrieveHybridPassages,
@@ -172,4 +173,101 @@ test('teachSection generates section walkthrough with page reference', async () 
   assert.equal(res.refs[0].page, 6);
   assert.match(res.text, /实验设置|Experiment/);
   assert.ok(t('createNote').length > 0);
+});
+
+test('computePdfDisplayDimensions produces deterministic page box dimensions', () => {
+  const d1 = computePdfDisplayDimensions(612, 792, 900);
+  const d2 = computePdfDisplayDimensions(612, 792, 900);
+  assert.deepEqual(d1, d2);
+  assert.equal(d1.width, 900);
+  assert.ok(d1.height > 1100);
+  const clampedLow = computePdfDisplayDimensions(1000, 1000, 400);
+  assert.equal(clampedLow.scale, 0.75);
+});
+
+test('formatAnswerHtml renders Markdown safely, prevents XSS, and keeps [p. X] jump buttons', () => {
+  const md = [
+    '## Core Architecture [p. 2]',
+    '',
+    'The **single master** stores metadata for `chunk_size` [p. 3].',
+    '',
+    '- Supports **append** operations [第 4 页]',
+    '- Avoids `snake_case_leak` italicizing',
+    '',
+    '> Important caveat [p. 5] with <script>alert(1)</script> and [bad](javascript:alert(2))',
+    '',
+    '| Metric | Value | Source |',
+    '| --- | ---: | --- |',
+    '| Chunk Size | **64 MB** | [p. 3] |',
+    '| XSS Cell | <img src=x onerror=alert(1)> | [p. 6] |',
+  ].join('\n');
+
+  const html = formatAnswerHtml(md, 15);
+  assert.match(html, /<h3 class="md-heading md-h2">Core Architecture <button[^>]*data-page="2"[^>]*>\[p\. 2\]<\/button><\/h3>/);
+  assert.match(html, /<strong>single master<\/strong>/);
+  assert.match(html, /<code class="md-code">chunk_size<\/code>/);
+  assert.match(html, /<ul><li>Supports <strong>append<\/strong> operations <button[^>]*data-page="4"/);
+  assert.ok(!html.includes('<em>case</em>'), 'snake_case must not become italic');
+  assert.match(html, /<blockquote><p>Important caveat <button[^>]*data-page="5"/);
+  assert.match(html, /<table class="md-table">/);
+  assert.match(html, /<td style="text-align:right"><strong>64 MB<\/strong><\/td>/);
+  assert.match(html, /data-page="6"/);
+  assert.ok(!html.includes('<script>'), 'raw script tag must be escaped');
+  assert.ok(!html.includes('<img'), 'raw img tag must be escaped');
+  assert.ok(!html.includes('href="javascript:'), 'javascript: URLs must not become anchors');
+});
+
+test('buildProviderEndpoint normalizes baseUrl with or without /v1', () => {
+  assert.equal(buildProviderEndpoint('openai', ''), 'https://api.openai.com/v1/chat/completions');
+  assert.equal(buildProviderEndpoint('openai', 'https://api.example.com'), 'https://api.example.com/v1/chat/completions');
+  assert.equal(buildProviderEndpoint('openai', 'https://api.example.com/'), 'https://api.example.com/v1/chat/completions');
+  assert.equal(buildProviderEndpoint('openai', 'https://api.example.com/v1'), 'https://api.example.com/v1/chat/completions');
+  assert.equal(buildProviderEndpoint('openai', 'https://api.example.com/v1/chat/completions'), 'https://api.example.com/v1/chat/completions');
+  assert.equal(buildProviderEndpoint('anthropic', 'https://api.anthropic.com'), 'https://api.anthropic.com/v1/messages');
+  assert.equal(buildProviderEndpoint('anthropic', 'https://api.anthropic.com/v1'), 'https://api.anthropic.com/v1/messages');
+});
+
+test('streaming live AI surfaces delta.reasoning_content progress before final answer', async () => {
+  setLang('zh');
+  const origFetch = globalThis.fetch;
+  let requestedUrl = '';
+  const events = [];
+  const ssePayload = [
+    'data: {"choices":[{"delta":{"reasoning_content":"First checking GFS master role..."}}]}\n\n',
+    'data: {"choices":[{"delta":{"reasoning_content":" now drafting summary."}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"## 总结\\n"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"**GFS** 采用单 Master 架构 [p. 3]。"}}]}\n\n',
+    'data: [DONE]\n\n',
+  ].join('');
+  globalThis.fetch = async (url) => {
+    requestedUrl = url;
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(ssePayload));
+          controller.close();
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  };
+  try {
+    const doc = parseMarkdownDocument('gfs-notes.md', SAMPLE_MARKDOWN_CONTENT, 'gfs-md');
+    const res = await answerQuestion({
+      doc,
+      question: '总结架构',
+      currentPage: 1,
+      policy: 'auto',
+      aiSettings: { provider: 'openai', baseUrl: 'https://mock.local', model: 'deepseek-v4.1-flash', apiKey: 'sk-test' },
+      onChunk: (txt, meta) => events.push({ txt, isThinking: meta.isThinking, rLen: meta.reasoningText.length }),
+    });
+    assert.equal(requestedUrl, 'https://mock.local/v1/chat/completions');
+    assert.equal(res.engine, 'live');
+    assert.ok(events.some((e) => e.isThinking && e.txt === '' && e.rLen > 0), 'must emit thinking updates before content arrives');
+    assert.ok(events.some((e) => !e.isThinking && e.txt.includes('**GFS**')));
+    assert.match(res.text, /\*\*GFS\*\*/);
+    assert.ok(!res.text.includes('First checking GFS master role'), 'reasoning_content must not leak into final answer text');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

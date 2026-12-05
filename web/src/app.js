@@ -3,7 +3,8 @@
 import { initLang, getLang, setLang, t } from './i18n.js';
 import { LONGDOC_PAPER, SAMPLE_PAPER_ID } from './data/sample-paper.js';
 import { lookupWord, suggestWords, normalizeDictionaryTerm } from './services/dictionary.js';
-import { parsePdfFile, parseMarkdownDocument, hasLivePdfCanvas, renderPdfPageToContainer, buildOutlineFromPages } from './services/pdf-engine.js';
+import { parsePdfFile, parseMarkdownDocument, hasLivePdfCanvas, renderPdfPageToContainer, buildOutlineFromPages, computePdfDisplayDimensions } from './services/pdf-engine.js';
+import { formatAnswerHtml, stripMarkdownPreview } from './services/markdown.js';
 import { answerQuestion, teachSection } from './services/qa-engine.js';
 import { classifyChunkTags, extractDocumentMarkers } from './services/rag-engine.js';
 import { createInitialState, loadState, saveState, getAllDocs, getActiveDoc } from './services/storage.js';
@@ -138,17 +139,6 @@ function docSubtitle(doc) {
 function pageLink(pageNum, label = '', target = 'paragraph-0') {
   const text = label || `p. ${String(pageNum).padStart(2, '0')}`;
   return `<button type="button" class="source-link" data-action="jump-page" data-page="${pageNum}" data-target="${esc(target)}">${icon('link')}${esc(text)}</button>`;
-}
-
-function formatAnswerHtml(text, doc) {
-  const escaped = esc(text);
-  return escaped.replace(/(?:\[\s*p\.?\s*(\d{1,3})\s*\]|\[第\s*(\d{1,3})\s*页\])/gi, (full, p1, p2) => {
-    const num = Number(p1 || p2);
-    if (num >= 1 && num <= doc.pages.length) {
-      return `<button type="button" class="inline-cite" data-action="jump-page" data-page="${num}" data-target="paragraph-0">${full}</button>`;
-    }
-    return full;
-  });
 }
 
 function blockLabel(k) {
@@ -504,14 +494,29 @@ function renderCompanionBody(doc) {
         </div>
       `;
     }
+    const isLiveAi = state.aiSettings.provider !== 'grounded' && Boolean(state.aiSettings.apiKey?.trim());
     const turnsHtml = msgs.map((m, idx) => renderChatTurn(doc, m, idx)).join('');
+    const streamStatus = streamingTurn
+      ? (streamingTurn.text
+        ? t('streamingLabel')
+        : streamingTurn.reasoning
+          ? t('streamingThinking', { n: streamingTurn.reasoning.length })
+          : isLiveAi
+            ? t('streamingConnecting')
+            : t('streamingLabel'))
+      : '';
+    const showThinkingBox = Boolean(streamingTurn?.reasoning && !streamingTurn?.text);
     const pendingHtml = streamingTurn ? `
       <article class="chat-turn" id="streaming-turn">
         <div class="user-question">${esc(streamingTurn.question)}</div>
         ${streamingTurn.selection ? `<blockquote class="quoted-context">${esc(streamingTurn.selection)}</blockquote>` : ''}
         <div class="assistant-answer">
-          <span class="answer-label">${icon('spark')} COMPANION <small>${esc(t('streamingLabel'))}</small></span>
-          <div class="assistant-answer-text" id="streaming-answer-text">${formatAnswerHtml(streamingTurn.text || '', doc)}<span class="streaming-caret"></span></div>
+          <span class="answer-label">${icon('spark')} COMPANION <small id="streaming-status-label">${esc(streamStatus)}</small></span>
+          <div class="streaming-thinking-box" id="streaming-thinking-box" ${showThinkingBox ? '' : 'hidden'}>
+            <div class="thinking-head"><span class="thinking-dot"></span><span>${esc(t('thinkingLabel'))}</span><small id="streaming-thinking-count">${streamingTurn.reasoning ? `${streamingTurn.reasoning.length}` : ''}</small></div>
+            <div class="thinking-preview" id="streaming-thinking-preview">${esc(streamingTurn.reasoning || '')}</div>
+          </div>
+          <div class="assistant-answer-text md-body" id="streaming-answer-text">${formatAnswerHtml(streamingTurn.text || '', doc)}<span class="streaming-caret"></span></div>
         </div>
       </article>
     ` : '';
@@ -671,7 +676,13 @@ function renderChatTurn(doc, m, idx) {
       ${m.selection ? `<blockquote class="quoted-context">${esc(m.selection)}</blockquote>` : ''}
       <div class="assistant-answer">
         <span class="answer-label">${icon('spark')} COMPANION <small>${esc(engineLabel)}</small></span>
-        <div class="assistant-answer-text">${formatAnswerHtml(m.text, doc)}</div>
+        ${m.reasoning ? `
+          <details class="thinking-collapse">
+            <summary>${esc(t('thinkingDoneSummary', { n: m.reasoning.length }))}</summary>
+            <div class="thinking-preview">${esc(m.reasoning)}</div>
+          </details>
+        ` : ''}
+        <div class="assistant-answer-text md-body">${formatAnswerHtml(m.text, doc)}</div>
         ${m.comparison && doc.conditions?.length ? `
           <details class="answer-evidence" data-answer-index="${idx}" ${openEvidenceIndices.has(idx) ? 'open' : ''}>
             <summary>${esc(t('showConditions'))} <span>${esc(t('diffCount', { n: doc.conditions.filter((r) => !r.same).length }))}</span></summary>
@@ -728,7 +739,7 @@ function renderComposer(doc) {
   return `
     <form id="paper-ask-form" class="paper-composer">
       <div class="composer-context">
-        <span>${icon('file')} ${esc(t('pageContextLine', { p: currentPage, total: doc.pages.length }))}</span>
+        <span>${icon('file')} <span id="composer-page-context">${esc(t('pageContextLine', { p: currentPage, total: doc.pages.length }))}</span></span>
         <div class="policy-pills" role="group">
           ${[
             ['auto', t('policyAuto'), t('policyAutoTip')],
@@ -834,7 +845,7 @@ function renderNotesList(notes) {
           </div>
           <button type="button" class="note-open" data-action="open-note" data-id="${esc(n.id)}">
             <h3>${esc(n.title)}</h3>
-            <p>${esc(Object.values(n.blocks || {}).filter(Boolean)[0] || t('noContentYet'))}</p>
+            <p>${esc(stripMarkdownPreview(Object.values(n.blocks || {}).filter(Boolean)[0]) || t('noContentYet'))}</p>
             <div class="note-tags">
               ${Object.keys(n.blocks || {}).filter((k) => n.blocks[k]).map((k) => `<span class="badge neutral">${esc(blockLabel(k))}</span>`).join('')}
             </div>
@@ -853,6 +864,7 @@ function renderNotesList(notes) {
 function noteDetailView(n) {
   const locale = getLang() === 'en' ? 'en-US' : 'zh-CN';
   const doc = getAllDocs(state).find((d) => d.id === n.docId) || activeDoc();
+  const maxNotePages = Math.max(doc.pages.length, ...(n.sources || [0]));
   return `
     <section class="page-heading">
       <div>
@@ -873,7 +885,7 @@ function noteDetailView(n) {
         ${Object.entries(n.blocks || {}).filter(([, v]) => v).map(([k, v]) => `
           <section>
             <h2>${esc(blockLabel(k))}</h2>
-            <p>${esc(v).replaceAll('\n', '<br>')}</p>
+            <div class="note-rich-body md-body">${formatAnswerHtml(v, maxNotePages)}</div>
             ${blockProvenanceHtml(n, k)}
           </section>
         `).join('')}
@@ -1435,7 +1447,7 @@ function renderQuickAskPopover() {
             <div class="user-question">${esc(m.question)}</div>
             <div class="assistant-answer">
               <span class="answer-label">${icon('spark')} QUICK ASK</span>
-              <div class="assistant-answer-text">${formatAnswerHtml(m.text, doc)}</div>
+              <div class="assistant-answer-text md-body">${formatAnswerHtml(m.text, doc)}</div>
               ${renderVerificationCard(m, 1000 + i)}
               ${m.refs?.length ? `<div class="answer-sources">${m.refs.map((r) => pageLink(r.page, '', r.target || 'paragraph-0')).join('')}</div>` : ''}
               <div class="answer-actions">
@@ -1520,6 +1532,31 @@ function initContinuousReader(doc, prevPos) {
   const stage = $('.continuous-reader');
   if (!stage) return;
 
+  const targetW = Math.min(PDF_RENDER_WIDTH, Math.max(460, stage.clientWidth - 40));
+  if (hasLivePdfCanvas(doc.id)) {
+    const sheets = [...stage.querySelectorAll('.pdf-sheet')];
+    for (const sheet of sheets) {
+      const pNum = Number(sheet.dataset.paperPage);
+      const pageMeta = doc.pages[pNum - 1];
+      const dim = computePdfDisplayDimensions(pageMeta?.pdfWidth, pageMeta?.pdfHeight, targetW);
+      const wrap = sheet.querySelector('.pdf-canvas-wrap');
+      const canvas = sheet.querySelector(`[data-pdf-canvas="${pNum}"]`);
+      const textLayer = sheet.querySelector(`[data-pdf-text="${pNum}"]`);
+      if (wrap) {
+        wrap.style.width = `${dim.width}px`;
+        wrap.style.height = `${dim.height}px`;
+      }
+      if (canvas && canvas.dataset.rendered !== '1') {
+        canvas.style.width = `${dim.width}px`;
+        canvas.style.height = `${dim.height}px`;
+      }
+      if (textLayer) {
+        textLayer.style.width = `${dim.width}px`;
+        textLayer.style.height = `${dim.height}px`;
+      }
+    }
+  }
+
   const target = stage.querySelector(`[data-paper-page="${currentPage}"]`);
   stage.dataset.currentPage = String(currentPage);
   if (target) {
@@ -1535,6 +1572,8 @@ function initContinuousReader(doc, prevPos) {
       stage.scrollTop += ev.getBoundingClientRect().top - stage.getBoundingClientRect().top - 28;
     }
   }
+  const initScrollTop = stage.scrollTop;
+  let suppressJumpSync = readerJump;
   readerJump = false;
   updateMarkerRailThumb(stage, doc);
 
@@ -1555,7 +1594,6 @@ function initContinuousReader(doc, prevPos) {
         const textLayer = sheet.querySelector(`[data-pdf-text="${pNum}"]`);
         if (canvas && canvas.dataset.rendered !== '1') {
           canvas.dataset.rendered = '1';
-          const targetW = Math.min(PDF_RENDER_WIDTH, Math.max(460, stage.clientWidth - 40));
           void renderPdfPageToContainer(doc.id, pNum, canvas, textLayer, targetW).then(() => {
             applyPdfTextLayerFocus(sheet, doc, pNum, focusLens, ragHits);
           });
@@ -1587,11 +1625,20 @@ function initContinuousReader(doc, prevPos) {
     const nextBtn = $('[data-action="page-step"][data-step="1"]');
     if (prevBtn) prevBtn.disabled = currentPage <= 1;
     if (nextBtn) nextBtn.disabled = currentPage >= doc.pages.length;
+    const ctxLine = $('#composer-page-context');
+    if (ctxLine) ctxLine.textContent = t('pageContextLine', { p: currentPage, total: doc.pages.length });
     updateMarkerRailThumb(stage, doc);
     renderVisiblePdfPages();
   };
 
   stage.addEventListener('scroll', () => {
+    if (suppressJumpSync) {
+      if (Math.abs(stage.scrollTop - initScrollTop) < 2) {
+        suppressJumpSync = false;
+        return;
+      }
+      suppressJumpSync = false;
+    }
     cancelAnimationFrame(scrollRaf);
     scrollRaf = requestAnimationFrame(sync);
   }, { passive: true });
@@ -1612,7 +1659,7 @@ async function submitMainQuestion(text) {
   view = 'reader';
   readerFocus = false;
   readTab = 'ask';
-  streamingTurn = { question: q, selection: sel, text: '' };
+  streamingTurn = { question: q, selection: sel, text: '', reasoning: '', isThinking: false };
   render();
 
   const bodyEl = $('.insights-body');
@@ -1625,9 +1672,36 @@ async function submitMainQuestion(text) {
     currentPage,
     policy: answerPolicy,
     aiSettings: state.aiSettings,
-    onChunk: (partial) => {
+    onChunk: (partial, meta = {}) => {
       if (!streamingTurn) return;
       streamingTurn.text = partial;
+      streamingTurn.reasoning = meta.reasoningText || '';
+      streamingTurn.isThinking = Boolean(meta.isThinking && !partial);
+
+      const statusEl = $('#streaming-status-label');
+      if (statusEl) {
+        statusEl.textContent = partial
+          ? t('streamingLabel')
+          : streamingTurn.reasoning
+            ? t('streamingThinking', { n: streamingTurn.reasoning.length })
+            : t('streamingConnecting');
+      }
+
+      const thinkBox = $('#streaming-thinking-box');
+      if (thinkBox) {
+        const showThink = Boolean(streamingTurn.reasoning && !partial);
+        thinkBox.hidden = !showThink;
+        if (showThink) {
+          const countEl = $('#streaming-thinking-count');
+          const previewEl = $('#streaming-thinking-preview');
+          if (countEl) countEl.textContent = String(streamingTurn.reasoning.length);
+          if (previewEl) {
+            previewEl.textContent = streamingTurn.reasoning;
+            previewEl.scrollTop = previewEl.scrollHeight;
+          }
+        }
+      }
+
       const streamNode = $('#streaming-answer-text');
       if (streamNode) {
         streamNode.innerHTML = `${formatAnswerHtml(partial, doc)}<span class="streaming-caret"></span>`;

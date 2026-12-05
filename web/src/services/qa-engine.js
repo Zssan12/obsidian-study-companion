@@ -188,12 +188,50 @@ export function parsePageCitations(text, maxPage) {
   return refs;
 }
 
-async function consumeSseStream(res, extractDelta, onChunk) {
+export function buildProviderEndpoint(provider, baseUrl) {
+  const raw = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (provider === 'anthropic') {
+    if (!raw) return 'https://api.anthropic.com/v1/messages';
+    if (/\/v\d+\/messages$/i.test(raw)) return raw;
+    if (/\/v\d+$/i.test(raw)) return `${raw}/messages`;
+    return `${raw}/v1/messages`;
+  }
+  if (!raw) return 'https://api.openai.com/v1/chat/completions';
+  if (/\/chat\/completions$/i.test(raw)) return raw;
+  if (/\/(?:v\d+(?:beta)?(?:\/openai)?|openai)$/i.test(raw)) return `${raw}/chat/completions`;
+  return `${raw}/v1/chat/completions`;
+}
+
+async function consumeSseStream(res, extractParts, onChunk) {
   const reader = res.body?.getReader();
-  if (!reader) return '';
+  if (!reader) return { text: '', reasoning: '' };
   const decoder = new TextDecoder();
   let buffer = '';
   let fullText = '';
+  let reasoningText = '';
+
+  const processLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith('data:')) return;
+    const payload = line.slice(5).trim();
+    if (payload === '[DONE]') return;
+    try {
+      const obj = JSON.parse(payload);
+      const extracted = extractParts(obj);
+      const content = typeof extracted === 'string' ? extracted : (extracted?.content || '');
+      const reasoning = typeof extracted === 'string' ? '' : (extracted?.reasoning || '');
+      if (reasoning) reasoningText += reasoning;
+      if (content) fullText += content;
+      if (content || reasoning) {
+        onChunk?.(fullText, {
+          reasoningText,
+          isThinking: !fullText && Boolean(reasoningText),
+        });
+      }
+    } catch {
+      // ignore partial or non-JSON keepalive lines
+    }
+  };
 
   while (true) {
     const { value, done } = await reader.read();
@@ -202,23 +240,13 @@ async function consumeSseStream(res, extractDelta, onChunk) {
     const lines = buffer.split('\n');
     buffer = lines.pop() || '';
     for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line || !line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (payload === '[DONE]') continue;
-      try {
-        const obj = JSON.parse(payload);
-        const delta = extractDelta(obj);
-        if (delta) {
-          fullText += delta;
-          onChunk?.(fullText);
-        }
-      } catch {
-        // ignore partial or non-JSON keepalive lines
-      }
+      processLine(rawLine);
     }
   }
-  return fullText;
+  if (buffer.trim()) {
+    processLine(buffer);
+  }
+  return { text: fullText, reasoning: reasoningText };
 }
 
 async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hits, onChunk) {
@@ -254,9 +282,8 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
     `User question: ${q}`,
   ].filter(Boolean).join('\n\n');
 
-  const base = (aiSettings.baseUrl || '').replace(/\/+$/, '');
   if (aiSettings.provider === 'anthropic') {
-    const url = `${base || 'https://api.anthropic.com'}/v1/messages`;
+    const url = buildProviderEndpoint('anthropic', aiSettings.baseUrl);
     const res = await fetch(url, {
       method: 'POST',
       headers: {
@@ -276,23 +303,30 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const contentType = res.headers.get('content-type') || '';
     let answerText = '';
+    let reasoningText = '';
     if (contentType.includes('text/event-stream')) {
-      answerText = await consumeSseStream(
+      const streamed = await consumeSseStream(
         res,
-        (obj) => (obj?.type === 'content_block_delta' ? obj?.delta?.text || '' : ''),
+        (obj) => {
+          if (obj?.type !== 'content_block_delta') return null;
+          if (obj?.delta?.type === 'thinking_delta') return { reasoning: obj?.delta?.thinking || '' };
+          return { content: obj?.delta?.text || '' };
+        },
         onChunk,
       );
+      answerText = streamed.text;
+      reasoningText = streamed.reasoning;
     } else {
       const data = await res.json();
-      answerText = data?.content?.map((c) => c.text).filter(Boolean).join('\n') || '';
+      answerText = data?.content?.filter((c) => c.type !== 'thinking').map((c) => c.text).filter(Boolean).join('\n') || '';
     }
     if (!answerText.trim()) throw new Error('Empty AI response');
     const parsedRefs = parsePageCitations(answerText, doc.pages.length);
     const refs = parsedRefs.length ? parsedRefs : hits.slice(0, 3).map((h) => ({ page: h.page, target: h.target }));
-    return { text: answerText.trim(), refs, engine: 'live' };
+    return { text: answerText.trim(), reasoning: reasoningText.trim(), refs, engine: 'live' };
   }
 
-  const url = `${base || 'https://api.openai.com/v1'}/chat/completions`;
+  const url = buildProviderEndpoint('openai', aiSettings.baseUrl);
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -312,20 +346,31 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const contentType = res.headers.get('content-type') || '';
   let answerText = '';
+  let reasoningText = '';
   if (contentType.includes('text/event-stream')) {
-    answerText = await consumeSseStream(
+    const streamed = await consumeSseStream(
       res,
-      (obj) => obj?.choices?.[0]?.delta?.content || '',
+      (obj) => {
+        const delta = obj?.choices?.[0]?.delta;
+        if (!delta) return null;
+        return {
+          content: delta.content || '',
+          reasoning: delta.reasoning_content || delta.reasoning || '',
+        };
+      },
       onChunk,
     );
+    answerText = streamed.text;
+    reasoningText = streamed.reasoning;
   } else {
     const data = await res.json();
     answerText = data?.choices?.[0]?.message?.content || '';
+    reasoningText = data?.choices?.[0]?.message?.reasoning_content || '';
   }
   if (!answerText.trim()) throw new Error('Empty AI response');
   const parsedRefs = parsePageCitations(answerText, doc.pages.length);
   const refs = parsedRefs.length ? parsedRefs : hits.slice(0, 3).map((h) => ({ page: h.page, target: h.target }));
-  return { text: answerText.trim(), refs, engine: 'live' };
+  return { text: answerText.trim(), reasoning: reasoningText.trim(), refs, engine: 'live' };
 }
 
 export async function answerQuestion({ doc, question, selection = '', currentPage = 1, policy = 'auto', aiSettings, onChunk = null }) {
