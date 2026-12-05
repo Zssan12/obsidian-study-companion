@@ -725,35 +725,6 @@ select:focus-visible,
 .answer-label .icon { width: 12px; height: 12px; }
 .answer-label small { margin-left: auto; letter-spacing: 0; font-weight: 500; color: var(--muted); font-size: 9px; }
 .assistant-answer-text { font-size: 12px; line-height: 1.75; overflow-wrap: anywhere; white-space: normal; color: var(--ink); }
-.streaming-thinking-box {
-  margin: 0 0 8px;
-  padding: 7px 10px;
-  border: 1px solid #e4ddf3;
-  border-left: 3px solid var(--purple);
-  border-radius: 0 8px 8px 0;
-  background: #faf8fd;
-}
-.streaming-thinking-box[hidden] { display: none; }
-.thinking-head {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 10.5px; font-weight: 600; color: var(--purple-dark); margin-bottom: 4px;
-}
-.thinking-head small { margin-left: auto; font-weight: 500; color: var(--muted); }
-.thinking-dot {
-  width: 7px; height: 7px; border-radius: 50%; background: var(--purple);
-  animation: pulse-caret 1s infinite;
-}
-.thinking-preview {
-  font-size: 10.5px; line-height: 1.55; color: var(--muted);
-  white-space: pre-wrap; max-height: 92px; overflow-y: auto; overflow-wrap: anywhere;
-}
-.thinking-collapse {
-  margin: 0 0 8px; border: 1px solid #eae7f2; border-radius: 7px; background: #faf9fd;
-}
-.thinking-collapse summary {
-  cursor: pointer; padding: 5px 9px; font-size: 10.5px; font-weight: 550; color: var(--muted);
-}
-.thinking-collapse .thinking-preview { padding: 0 9px 7px; max-height: 140px; }
 
 /* Scoped Markdown typography for Live AI answers and saved notes */
 .md-body > *:first-child { margin-top: 0; }

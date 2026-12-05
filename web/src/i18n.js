@@ -295,11 +295,8 @@ const EN = {
   statusVerified: 'Verified',
   statusCaution: 'Check exceptions',
   statusGap: 'Partial coverage',
-  streamingLabel: 'Streaming grounded response…',
-  streamingConnecting: 'Connecting & thinking…',
-  streamingThinking: 'Thinking ({n} chars)…',
-  thinkingLabel: 'Model reasoning',
-  thinkingDoneSummary: 'Thought process ({n} chars)',
+  streamingLabel: 'Generating response…',
+  streamingConnecting: 'Generating response…',
   ragScoreLabel: '{n}% match',
 };
 
@@ -555,11 +552,8 @@ const ZH = {
   statusVerified: '条件已覆盖',
   statusCaution: '有例外待核对',
   statusGap: '局部覆盖',
-  streamingLabel: '正在流式生成有据回答…',
-  streamingConnecting: '正在连接并等待模型响应…',
-  streamingThinking: '正在深度思考（已输出 {n} 字）…',
-  thinkingLabel: '深度思考中',
-  thinkingDoneSummary: '查看思考过程（{n} 字）',
+  streamingLabel: '正在生成回答…',
+  streamingConnecting: '正在生成回答…',
   ragScoreLabel: '{n}% 匹配',
 };
 

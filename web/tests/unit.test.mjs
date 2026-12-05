@@ -227,20 +227,22 @@ test('buildProviderEndpoint normalizes baseUrl with or without /v1', () => {
   assert.equal(buildProviderEndpoint('anthropic', 'https://api.anthropic.com/v1'), 'https://api.anthropic.com/v1/messages');
 });
 
-test('streaming live AI surfaces delta.reasoning_content progress before final answer', async () => {
+test('streaming live AI disables thinking in OpenAI payload, keeps concise prompt/max_tokens, and suppresses reasoning output', async () => {
   setLang('zh');
   const origFetch = globalThis.fetch;
   let requestedUrl = '';
-  const events = [];
+  let sentBody = null;
+  const partials = [];
   const ssePayload = [
     'data: {"choices":[{"delta":{"reasoning_content":"First checking GFS master role..."}}]}\n\n',
     'data: {"choices":[{"delta":{"reasoning_content":" now drafting summary."}}]}\n\n',
     'data: {"choices":[{"delta":{"content":"## 总结\\n"}}]}\n\n',
-    'data: {"choices":[{"delta":{"content":"**GFS** 采用单 Master 架构 [p. 3]。"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"- **GFS** 采用单 Master 架构 [p. 3]。"}}]}\n\n',
     'data: [DONE]\n\n',
   ].join('');
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     requestedUrl = url;
+    sentBody = JSON.parse(init.body);
     return new Response(
       new ReadableStream({
         start(controller) {
@@ -259,14 +261,61 @@ test('streaming live AI surfaces delta.reasoning_content progress before final a
       currentPage: 1,
       policy: 'auto',
       aiSettings: { provider: 'openai', baseUrl: 'https://mock.local', model: 'deepseek-v4.1-flash', apiKey: 'sk-test' },
-      onChunk: (txt, meta) => events.push({ txt, isThinking: meta.isThinking, rLen: meta.reasoningText.length }),
+      onChunk: (txt) => partials.push(txt),
     });
     assert.equal(requestedUrl, 'https://mock.local/v1/chat/completions');
+    assert.equal(sentBody.enable_thinking, false);
+    assert.deepEqual(sentBody.thinking, { type: 'disabled' });
+    assert.equal(sentBody.reasoning_effort, 'low');
+    assert.equal(sentBody.max_tokens, 750);
+    assert.match(sentBody.messages[0].content, /3-5 条要点/);
     assert.equal(res.engine, 'live');
-    assert.ok(events.some((e) => e.isThinking && e.txt === '' && e.rLen > 0), 'must emit thinking updates before content arrives');
-    assert.ok(events.some((e) => !e.isThinking && e.txt.includes('**GFS**')));
+    assert.equal(res.reasoning, undefined);
+    assert.ok(partials.every((txt) => !txt.includes('First checking GFS master role')), 'reasoning_content must not leak into streamed text');
     assert.match(res.text, /\*\*GFS\*\*/);
     assert.ok(!res.text.includes('First checking GFS master role'), 'reasoning_content must not leak into final answer text');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('OpenAI compatible request falls back to standard body on HTTP 400 from unsupported thinking fields', async () => {
+  setLang('en');
+  const origFetch = globalThis.fetch;
+  const sentBodies = [];
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    sentBodies.push(body);
+    if (sentBodies.length === 1) {
+      return new Response(JSON.stringify({ error: { message: 'Unknown parameter: enable_thinking' } }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { content: '- **GFS** splits data and control flow [p. 3].' } }],
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    const doc = parseMarkdownDocument('gfs-notes.md', SAMPLE_MARKDOWN_CONTENT, 'gfs-md');
+    const res = await answerQuestion({
+      doc,
+      question: 'Summarize architecture',
+      currentPage: 1,
+      policy: 'auto',
+      aiSettings: { provider: 'openai', baseUrl: 'https://strict.mock.local/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' },
+    });
+    assert.equal(sentBodies.length, 2);
+    assert.equal(sentBodies[0].enable_thinking, false);
+    assert.equal('enable_thinking' in sentBodies[1], false);
+    assert.equal('thinking' in sentBodies[1], false);
+    assert.equal('reasoning_effort' in sentBodies[1], false);
+    assert.equal(sentBodies[1].max_tokens, 750);
+    assert.equal(res.engine, 'live');
+    assert.match(res.text, /\*\*GFS\*\*/);
   } finally {
     globalThis.fetch = origFetch;
   }

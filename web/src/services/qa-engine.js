@@ -6,6 +6,8 @@ import { retrieveHybridPassages, buildVerificationReport } from './rag-engine.js
 
 // source: max snippet length shown in local grounded answers
 const SNIPPET_MAX = 220;
+// 沿用 Anthropic 分支已有上限 750（原 qa-engine.js:297），限制输出长度以显著压低等待时间
+const LIVE_MAX_TOKENS = 750;
 
 export function retrievePassages(doc, query, currentPage = 1, options = {}) {
   return retrieveHybridPassages(doc, query, currentPage, options);
@@ -266,7 +268,9 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
       ? 'Use the provided excerpts as anchor and clarify any extra domain background explicitly.'
       : 'Prioritize the provided excerpts with exact [p. X] citations; clearly distinguish document evidence from general background.';
 
-  const langHint = getLang() === 'en' ? 'Reply concisely in English.' : '请用简洁、清晰的中文回答（保留专有名词英文）。';
+  const langHint = getLang() === 'en'
+    ? 'Reply directly in English with 3-5 concise bullet points (under 220 words), each citing [p. X]; skip preamble.'
+    : '请直接用简洁中文输出 3-5 条要点（总字数控制在 250 字以内，专有名词保留英文），每条附 [p. X] 页码引用，避免铺垫。';
   const systemPrompt = [
     'You are Study Companion, an evidence-grounded reading assistant designed to prevent confident-sounding omissions in long documents.',
     policyRule,
@@ -294,7 +298,7 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
       },
       body: JSON.stringify({
         model: aiSettings.model || 'claude-3-5-sonnet-latest',
-        max_tokens: 750,
+        max_tokens: LIVE_MAX_TOKENS,
         stream: true,
         system: systemPrompt,
         messages: [{ role: 'user', content: userContent }],
@@ -303,7 +307,6 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const contentType = res.headers.get('content-type') || '';
     let answerText = '';
-    let reasoningText = '';
     if (contentType.includes('text/event-stream')) {
       const streamed = await consumeSseStream(
         res,
@@ -315,7 +318,6 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
         onChunk,
       );
       answerText = streamed.text;
-      reasoningText = streamed.reasoning;
     } else {
       const data = await res.json();
       answerText = data?.content?.filter((c) => c.type !== 'thinking').map((c) => c.text).filter(Boolean).join('\n') || '';
@@ -323,30 +325,46 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
     if (!answerText.trim()) throw new Error('Empty AI response');
     const parsedRefs = parsePageCitations(answerText, doc.pages.length);
     const refs = parsedRefs.length ? parsedRefs : hits.slice(0, 3).map((h) => ({ page: h.page, target: h.target }));
-    return { text: answerText.trim(), reasoning: reasoningText.trim(), refs, engine: 'live' };
+    return { text: answerText.trim(), refs, engine: 'live' };
   }
 
   const url = buildProviderEndpoint('openai', aiSettings.baseUrl);
-  const res = await fetch(url, {
+  const headers = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${aiSettings.apiKey}`,
+  };
+  const baseBody = {
+    model: aiSettings.model || 'gpt-4o-mini',
+    temperature: 0.2,
+    max_tokens: LIVE_MAX_TOKENS,
+    stream: true,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+  };
+  const noThinkingBody = {
+    ...baseBody,
+    enable_thinking: false,
+    thinking: { type: 'disabled' },
+    reasoning_effort: 'low',
+  };
+  let res = await fetch(url, {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${aiSettings.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: aiSettings.model || 'gpt-4o-mini',
-      temperature: 0.2,
-      stream: true,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userContent },
-      ],
-    }),
+    headers,
+    body: JSON.stringify(noThinkingBody),
   });
+  if (res.status === 400 || res.status === 422) {
+    await res.body?.cancel?.().catch(() => {});
+    res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(baseBody),
+    });
+  }
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const contentType = res.headers.get('content-type') || '';
   let answerText = '';
-  let reasoningText = '';
   if (contentType.includes('text/event-stream')) {
     const streamed = await consumeSseStream(
       res,
@@ -361,16 +379,14 @@ async function callLiveAi(aiSettings, doc, q, selection, currentPage, policy, hi
       onChunk,
     );
     answerText = streamed.text;
-    reasoningText = streamed.reasoning;
   } else {
     const data = await res.json();
     answerText = data?.choices?.[0]?.message?.content || '';
-    reasoningText = data?.choices?.[0]?.message?.reasoning_content || '';
   }
   if (!answerText.trim()) throw new Error('Empty AI response');
   const parsedRefs = parsePageCitations(answerText, doc.pages.length);
   const refs = parsedRefs.length ? parsedRefs : hits.slice(0, 3).map((h) => ({ page: h.page, target: h.target }));
-  return { text: answerText.trim(), reasoning: reasoningText.trim(), refs, engine: 'live' };
+  return { text: answerText.trim(), refs, engine: 'live' };
 }
 
 export async function answerQuestion({ doc, question, selection = '', currentPage = 1, policy = 'auto', aiSettings, onChunk = null }) {

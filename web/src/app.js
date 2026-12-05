@@ -494,28 +494,16 @@ function renderCompanionBody(doc) {
         </div>
       `;
     }
-    const isLiveAi = state.aiSettings.provider !== 'grounded' && Boolean(state.aiSettings.apiKey?.trim());
     const turnsHtml = msgs.map((m, idx) => renderChatTurn(doc, m, idx)).join('');
     const streamStatus = streamingTurn
-      ? (streamingTurn.text
-        ? t('streamingLabel')
-        : streamingTurn.reasoning
-          ? t('streamingThinking', { n: streamingTurn.reasoning.length })
-          : isLiveAi
-            ? t('streamingConnecting')
-            : t('streamingLabel'))
+      ? (streamingTurn.text ? t('streamingLabel') : t('streamingConnecting'))
       : '';
-    const showThinkingBox = Boolean(streamingTurn?.reasoning && !streamingTurn?.text);
     const pendingHtml = streamingTurn ? `
       <article class="chat-turn" id="streaming-turn">
         <div class="user-question">${esc(streamingTurn.question)}</div>
         ${streamingTurn.selection ? `<blockquote class="quoted-context">${esc(streamingTurn.selection)}</blockquote>` : ''}
         <div class="assistant-answer">
           <span class="answer-label">${icon('spark')} COMPANION <small id="streaming-status-label">${esc(streamStatus)}</small></span>
-          <div class="streaming-thinking-box" id="streaming-thinking-box" ${showThinkingBox ? '' : 'hidden'}>
-            <div class="thinking-head"><span class="thinking-dot"></span><span>${esc(t('thinkingLabel'))}</span><small id="streaming-thinking-count">${streamingTurn.reasoning ? `${streamingTurn.reasoning.length}` : ''}</small></div>
-            <div class="thinking-preview" id="streaming-thinking-preview">${esc(streamingTurn.reasoning || '')}</div>
-          </div>
           <div class="assistant-answer-text md-body" id="streaming-answer-text">${formatAnswerHtml(streamingTurn.text || '', doc)}<span class="streaming-caret"></span></div>
         </div>
       </article>
@@ -676,12 +664,6 @@ function renderChatTurn(doc, m, idx) {
       ${m.selection ? `<blockquote class="quoted-context">${esc(m.selection)}</blockquote>` : ''}
       <div class="assistant-answer">
         <span class="answer-label">${icon('spark')} COMPANION <small>${esc(engineLabel)}</small></span>
-        ${m.reasoning ? `
-          <details class="thinking-collapse">
-            <summary>${esc(t('thinkingDoneSummary', { n: m.reasoning.length }))}</summary>
-            <div class="thinking-preview">${esc(m.reasoning)}</div>
-          </details>
-        ` : ''}
         <div class="assistant-answer-text md-body">${formatAnswerHtml(m.text, doc)}</div>
         ${m.comparison && doc.conditions?.length ? `
           <details class="answer-evidence" data-answer-index="${idx}" ${openEvidenceIndices.has(idx) ? 'open' : ''}>
@@ -1659,7 +1641,7 @@ async function submitMainQuestion(text) {
   view = 'reader';
   readerFocus = false;
   readTab = 'ask';
-  streamingTurn = { question: q, selection: sel, text: '', reasoning: '', isThinking: false };
+  streamingTurn = { question: q, selection: sel, text: '' };
   render();
 
   const bodyEl = $('.insights-body');
@@ -1672,34 +1654,13 @@ async function submitMainQuestion(text) {
     currentPage,
     policy: answerPolicy,
     aiSettings: state.aiSettings,
-    onChunk: (partial, meta = {}) => {
+    onChunk: (partial) => {
       if (!streamingTurn) return;
       streamingTurn.text = partial;
-      streamingTurn.reasoning = meta.reasoningText || '';
-      streamingTurn.isThinking = Boolean(meta.isThinking && !partial);
 
       const statusEl = $('#streaming-status-label');
       if (statusEl) {
-        statusEl.textContent = partial
-          ? t('streamingLabel')
-          : streamingTurn.reasoning
-            ? t('streamingThinking', { n: streamingTurn.reasoning.length })
-            : t('streamingConnecting');
-      }
-
-      const thinkBox = $('#streaming-thinking-box');
-      if (thinkBox) {
-        const showThink = Boolean(streamingTurn.reasoning && !partial);
-        thinkBox.hidden = !showThink;
-        if (showThink) {
-          const countEl = $('#streaming-thinking-count');
-          const previewEl = $('#streaming-thinking-preview');
-          if (countEl) countEl.textContent = String(streamingTurn.reasoning.length);
-          if (previewEl) {
-            previewEl.textContent = streamingTurn.reasoning;
-            previewEl.scrollTop = previewEl.scrollHeight;
-          }
-        }
+        statusEl.textContent = partial ? t('streamingLabel') : t('streamingConnecting');
       }
 
       const streamNode = $('#streaming-answer-text');
