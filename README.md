@@ -2,6 +2,9 @@
 
 在 Obsidian 里边读资料边问 AI。支持 Markdown、PDF、按目录学习、独立追问、离线英汉词典和批量课件讲解。
 
+> **独立 Web 版在线体验（GitHub Pages）：** [`https://zssan12.github.io/obsidian-study-companion/`](https://zssan12.github.io/obsidian-study-companion/)
+> 免安装、免 Obsidian、支持离线本地混合 RAG 与真实 PDF 解析；源码与双端离线启动脚本见 [`web/`](web/README.md)（组员修改 `web/` 下文件并推送 `main` 后会自动更新线上网页）。
+
 **普通用户直接下载安装包，无需编译，也不用安装项目依赖。Mac 和 Windows 使用同一个 ZIP。**
 
 [下载安装包](https://github.com/Zssan12/obsidian-study-companion/releases/latest) · [Mac 从零安装](docs/installation/MAC-SETUP.md) · [Windows 从零安装](docs/installation/WINDOWS-SETUP.md) · [使用说明](docs/user-guide.md) · [常见问题](docs/installation/TROUBLESHOOTING.md)

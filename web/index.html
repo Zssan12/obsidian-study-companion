@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Study Companion Web: Read dense PDFs and notes continuously, look up terms offline, ask grounded questions, and export traceable Markdown notes.">
+  <title>Study Companion · 阅读有据</title>
+  <link rel="icon" href="./assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./vendor/pdfjs/pdf_viewer.css">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./src/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" id="skip-link">跳到主要内容</a>
+  <div id="app"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="quick-ask-layer"></div>
+  <div id="selection-toolbar" class="selection-toolbar" role="group" aria-label="选中文字操作" hidden></div>
+  <noscript>请启用 JavaScript 以使用 Study Companion Web。所有本地资料与笔记仅保存在当前浏览器。</noscript>
+</body>
+</html>

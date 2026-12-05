@@ -1,0 +1,11 @@
+{
+  "name": "study-companion-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone evidence-grounded web reading workspace evolved from Study Companion A2 Hi-Fi & obsidian-study-companion",
+  "type": "module",
+  "scripts": {
+    "start": "python3 launch.py",
+    "test": "node --test tests/unit.test.mjs"
+  }
+}
