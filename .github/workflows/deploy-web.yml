@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'web/**'
+      - 'docs/**'
       - '.github/workflows/deploy-web.yml'
   workflow_dispatch:
 
@@ -29,9 +30,10 @@ jobs:
         run: node --test web/tests/unit.test.mjs
       - name: Stage static site artifact
         run: |
-          mkdir -p _site
+          mkdir -p _site _site/docs
           cp web/index.html web/styles.css web/README.md web/DEMO-SCRIPT.md web/.nojekyll _site/
           cp -R web/src web/assets web/vendor _site/
+          cp docs/Study-Companion-Final-Presentation.html docs/Study-Companion-Project-Document.html docs/README.md _site/docs/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
