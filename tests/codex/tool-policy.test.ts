@@ -1,8 +1,24 @@
 import { expect, it, vi } from 'vitest';
-import { execFile, type ChildProcess } from 'node:child_process';
+import { execFile, type ChildProcess, type ExecFileException } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
 import { prepareToolCatalog, restrictCatalog } from '../../src/adapters/codex/tool-policy';
 
 vi.mock('node:child_process', () => ({ execFile: vi.fn() }));
+vi.mock('node:fs/promises', () => ({ writeFile: vi.fn() }));
+
+function mockBundledCatalog(models: Record<string, unknown>[]) {
+  vi.mocked(execFile).mockImplementation(((...args: unknown[]) => {
+    const callback = args.at(-1) as (error: ExecFileException | null, stdout: string, stderr: string) => void;
+    callback(null, JSON.stringify({ models }), '');
+    return {} as ChildProcess;
+  }) as typeof execFile);
+}
+
+async function preparedCatalog(model?: string) {
+  await prepareToolCatalog('/codex', '/tmp', {}, model);
+  const data = vi.mocked(writeFile).mock.calls.at(-1)?.[1];
+  return JSON.parse(String(data)) as { models: Record<string, unknown>[] };
+}
 
 it.each([
   ['ENOENT', '', '找不到 Codex CLI'],
@@ -33,4 +49,35 @@ it('preserves real web capability only on explicit web requests', () => {
     { slug: 'without-web', supports_search_tool: false }] }, true);
   expect(catalog.models[0]).toMatchObject({ supports_search_tool: true, apply_patch_tool_type: null, experimental_supported_tools: [] });
   expect(catalog.models[1]?.supports_search_tool).toBe(false);
+});
+
+it('accepts an existing bundled slug without cloning it', async () => {
+  const models: Record<string, unknown>[] = [{ slug: 'gpt-6.1-sol', context_window: 321 }];
+  mockBundledCatalog(models);
+  const catalog = await preparedCatalog('gpt-6.1-sol');
+  expect(catalog.models.map(entry => entry.slug)).toEqual(['gpt-6.1-sol']);
+});
+
+it('clones only the exact xiao/gpt-6.1-sol alias from restricted base metadata', async () => {
+  const models: Record<string, unknown>[] = [{ slug: 'gpt-6.1-sol', context_window: 321, apply_patch_tool_type: 'freeform',
+    experimental_supported_tools: ['custom'], supports_search_tool: true }];
+  mockBundledCatalog(models);
+  const catalog = await preparedCatalog('xiao/gpt-6.1-sol');
+  expect(catalog.models.map(entry => entry.slug)).toEqual(['gpt-6.1-sol', 'xiao/gpt-6.1-sol']);
+  expect(catalog.models[0]).toMatchObject({ slug: 'gpt-6.1-sol', context_window: 321,
+    apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false });
+  expect(catalog.models[1]).toMatchObject({ slug: 'xiao/gpt-6.1-sol', context_window: 321,
+    apply_patch_tool_type: null, experimental_supported_tools: [], supports_search_tool: false });
+});
+
+it.each(['other/gpt-6.1-sol', 'xiao/gpt-6.1-sol-mini', 'gpt-6.1-sol-mini'])('rejects an unknown prefix or model: %s', async model => {
+  mockBundledCatalog([{ slug: 'gpt-6.1-sol' }]);
+  await expect(prepareToolCatalog('/codex', '/tmp', {}, model)).rejects.toThrow('不在本机 CLI 内置目录中');
+  expect(writeFile).not.toHaveBeenCalled();
+});
+
+it('rejects the xiao alias when the bundled base model is missing', async () => {
+  mockBundledCatalog([{ slug: 'gpt-6.1-astra' }]);
+  await expect(prepareToolCatalog('/codex', '/tmp', {}, 'xiao/gpt-6.1-sol')).rejects.toThrow('不在本机 CLI 内置目录中');
+  expect(writeFile).not.toHaveBeenCalled();
 });

@@ -26,7 +26,13 @@ export async function readBundledCatalog(cliPath: string, cwd: string, env: Node
 
 export async function prepareToolCatalog(cliPath: string, cwd: string, env: NodeJS.ProcessEnv, model?: string, webAccess = false): Promise<string> {
   const catalog = restrictCatalog(await readBundledCatalog(cliPath, cwd, env), webAccess);
-  if (model && !catalog.models.some(entry => entry.slug === model)) throw new Error('Codex 模型不在本机 CLI 内置目录中，请更新 CLI 或使用默认模型。');
+  if (model && !catalog.models.some(entry => entry.slug === model)) {
+    const missing = 'Codex 模型不在本机 CLI 内置目录中，请更新 CLI 或使用默认模型。';
+    if (model !== 'xiao/gpt-6.1-sol') throw new Error(missing);
+    const base = catalog.models.find(entry => entry.slug === 'gpt-6.1-sol');
+    if (!base) throw new Error(missing);
+    catalog.models.push({ ...base, slug: model });
+  }
   const path = join(cwd, `study-models-${randomUUID()}.json`);
   await writeFile(path, JSON.stringify(catalog), { mode: 0o600 });
   return path;
